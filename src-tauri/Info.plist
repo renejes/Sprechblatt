@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Sprechblatt benötigt Zugriff auf dein Mikrofon, damit du deine Lerneinheiten direkt auf das Blatt Papier einsprechen kannst.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Sprechblatt nutzt die lokale Apple Spracherkennung (SpeechAnalyzer), um deine gesprochenen Sätze live auf deinem Mac zu transkribieren.</string>
+</dict>
+</plist>
