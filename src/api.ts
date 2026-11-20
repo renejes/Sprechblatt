@@ -11,10 +11,13 @@ import type {
   DownloadProgressPayload,
   EnrichNoteResponse,
   EnrichmentMode,
+  GroundingMode,
   NoteDocument,
   NoteHistory,
+  NoteSourcesBundle,
   NoteSummary,
   NotebookSummary,
+  SourceScope,
   SttStatusPayload,
   SystemCapabilities,
   TranscriptPayload,
@@ -113,6 +116,108 @@ export async function restoreSnapshot(
     noteId,
     snapshotId,
   });
+}
+
+export async function getNoteSources(
+  notebookId: string,
+  noteId: string
+): Promise<NoteSourcesBundle> {
+  return invoke<NoteSourcesBundle>("get_note_sources", { notebookId, noteId });
+}
+
+export async function addTextSource(params: {
+  notebookId: string;
+  noteId: string;
+  scope: SourceScope;
+  title: string;
+  content: string;
+}): Promise<NoteSourcesBundle> {
+  return invoke<NoteSourcesBundle>("add_text_source", params);
+}
+
+export async function updateTextSource(params: {
+  notebookId: string;
+  noteId: string;
+  sourceId: string;
+  title: string;
+  content: string;
+}): Promise<NoteSourcesBundle> {
+  return invoke<NoteSourcesBundle>("update_text_source", params);
+}
+
+export async function addPdfSource(params: {
+  notebookId: string;
+  noteId: string;
+  scope: SourceScope;
+  pdfPath: string;
+  customTitle?: string | null;
+}): Promise<NoteSourcesBundle> {
+  return invoke<NoteSourcesBundle>("add_pdf_source", {
+    notebookId: params.notebookId,
+    noteId: params.noteId,
+    scope: params.scope,
+    pdfPath: params.pdfPath,
+    customTitle: params.customTitle ?? null,
+  });
+}
+
+export async function addUrlSource(params: {
+  notebookId: string;
+  noteId: string;
+  scope: SourceScope;
+  url: string;
+  customTitle?: string | null;
+}): Promise<NoteSourcesBundle> {
+  return invoke<NoteSourcesBundle>("add_url_source", {
+    notebookId: params.notebookId,
+    noteId: params.noteId,
+    scope: params.scope,
+    url: params.url,
+    customTitle: params.customTitle ?? null,
+  });
+}
+
+export async function readSourceContent(
+  notebookId: string,
+  sourceId: string
+): Promise<string> {
+  return invoke<string>("read_source_content", { notebookId, sourceId });
+}
+
+export async function toggleSourceForNote(params: {
+  notebookId: string;
+  noteId: string;
+  sourceId: string;
+  enabled: boolean;
+}): Promise<NoteSourcesBundle> {
+  return invoke<NoteSourcesBundle>("toggle_source_for_note", params);
+}
+
+export async function setNoteGroundingMode(params: {
+  notebookId: string;
+  noteId: string;
+  mode: GroundingMode;
+}): Promise<NoteSourcesBundle> {
+  return invoke<NoteSourcesBundle>("set_note_grounding_mode", params);
+}
+
+export async function deleteSource(params: {
+  notebookId: string;
+  noteId: string;
+  sourceId: string;
+}): Promise<NoteSourcesBundle> {
+  return invoke<NoteSourcesBundle>("delete_source", params);
+}
+
+export async function pickPdfFiles(): Promise<string[]> {
+  const chosen = await openDialog({
+    directory: false,
+    multiple: true,
+    filters: [{ name: "PDF-Dokumente", extensions: ["pdf"] }],
+    title: "PDF-Studienbriefe oder Skripte auswählen",
+  });
+  if (!chosen) return [];
+  return Array.isArray(chosen) ? chosen : [chosen];
 }
 
 export async function startRecording(): Promise<void> {

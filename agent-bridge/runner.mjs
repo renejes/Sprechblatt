@@ -38,6 +38,115 @@ function normalizeEnabledElements(raw) {
   };
 }
 
+function normalizeGrounding(raw) {
+  const activeSources = Array.isArray(raw?.activeSources) ? raw.activeSources : [];
+  const rawMode = raw?.effectiveMode || "open_web";
+  const effectiveMode =
+    activeSources.length === 0
+      ? "open_web"
+      : rawMode === "strict_sources" ||
+          rawMode === "sources_plus_model" ||
+          rawMode === "open_web"
+        ? rawMode
+        : "strict_sources";
+  return {
+    effectiveMode,
+    activeSources,
+  };
+}
+
+function resolveDisallowedToolsForEnrich(grounding, mode) {
+  const base = ["shell", "delete", "task", "askQuestion"];
+  if (mode === "structure_only") {
+    return [...base, "webSearch", "webFetch"];
+  }
+  if (grounding.effectiveMode === "strict_sources" && grounding.activeSources.length > 0) {
+    const hasUrlSource = grounding.activeSources.some((s) => s.kind === "url");
+    if (hasUrlSource) {
+      return [...base, "webSearch"];
+    }
+    return [...base, "webSearch", "webFetch"];
+  }
+  return base;
+}
+
+function resolveAllowedToolsForSelection(grounding, mode) {
+  const base = ["read", "glob", "grep", "ls"];
+  if (mode === "structure_only") {
+    return base;
+  }
+  if (grounding.effectiveMode === "strict_sources" && grounding.activeSources.length > 0) {
+    const hasUrlSource = grounding.activeSources.some((s) => s.kind === "url");
+    return hasUrlSource ? [...base, "webFetch"] : base;
+  }
+  return [...base, "webSearch", "webFetch"];
+}
+
+function formatSourceListForPrompt(activeSources) {
+  return activeSources
+    .map((src, idx) => {
+      const scopeLabel =
+        src.scope === "notebook" ? "Notizbuch-Quelle" : "Blatt-Quelle";
+      if (src.kind === "pdf") {
+        const pages = src.pageCount ? `, ${src.pageCount} Seiten` : "";
+        const pdfHint = src.originalPdfRelPath
+          ? ` (Original-PDF bei Grafiken: \`${src.originalPdfRelPath}\`)`
+          : "";
+        return `${idx + 1}. **${src.title}** [${scopeLabel} · PDF${pages}] → Durchsuchbarer Seitentext: \`${src.fileRelPath}\`${pdfHint}`;
+      }
+      if (src.kind === "url") {
+        const cacheHint = src.fileRelPath
+          ? ` → Gecachter Text: \`${src.fileRelPath}\` | Live-URL: ${src.url}`
+          : ` → Live-URL (via webFetch abrufbar): ${src.url}`;
+        return `${idx + 1}. **${src.title}** [${scopeLabel} · Weblink]${cacheHint}`;
+      }
+      return `${idx + 1}. **${src.title}** [${scopeLabel} · Kapitel-/Rohtext] → Datei: \`${src.fileRelPath}\``;
+    })
+    .join("\n");
+}
+
+function buildGroundingGuidance(grounding, mode) {
+  const { effectiveMode, activeSources } = grounding;
+
+  if (mode === "structure_only") {
+    if (activeSources.length > 0) {
+      return `\nHINTERLEGTE FACHQUELLEN (nur zur Rechtschreib-/Fachbegriff-Prüfung, da "Nur strukturieren" aktiv ist):
+${formatSourceListForPrompt(activeSources)}
+- Übernimm bei Bedarf die exakte Schreibweise von Fachbegriffen oder Namen aus diesen Quellen, aber füge KEINE neuen inhaltlichen Abschnitte hinzu.\n`;
+    }
+    return "";
+  }
+
+  if (effectiveMode === "strict_sources" && activeSources.length > 0) {
+    return `\nQUELLEN-GROUNDING: STRIKT NUR HINTERLEGTE QUELLEN (Klausur- & Skript-Modus)
+Für dieses Notizblatt hat der Nutzer folgende verbindliche Lernquellen hinterlegt:
+${formatSourceListForPrompt(activeSources)}
+
+VERBINDLICHE GROUNDING-REGELN:
+1. **Zuerst Quellen auswerten:** Nutze vor dem Schreiben \`grep\` (bei längeren PDFs/Kapiteln zuerst nach Schlüsselbegriffen suchen!) und \`read\`, um die relevanten Stellen in den oben genannten \`_sources/files/...\`-Dateien zu lesen. In extrahierten PDFs findest du exakte Seitenmarkierungen (\`## Seite X\`).
+2. **Strikte Quellentreue:** Stütze ALLE fachlichen Ergänzungen, Definitionen, Aufzählungen, Modelle, Formeln und Fehlerkorrekturen **ausschließlich** auf diese hinterlegten Quellen. Erfinde KEINE Fakten aus allgemeinem Modellwissen hinzu, die nicht durch die Quellen gedeckt sind. Falls der Nutzer etwas erwähnt, das in den Quellen nicht vorkommt, strukturiere seine eigene Aussage sprachlich sauber, ohne unbelegtes Wissen hinzuzudichten.
+3. **Dezente Herkunftshinweise (Badges):** Kennzeichne aus den Quellen ergänzte Fakten, Definitionen oder Korrekturen dezent am Satz- oder Absatzende als Inline-Code im Format \`\` \`[Quelle: <Kurztitel>]\` \`\` bzw. bei PDFs mit exakter Seitenzahl \`\` \`[Quelle: <Kurztitel>, S. 14]\` \`\`. Setze diese Hinweise gezielt pro Sinnabschnitt (nicht hinter jedes einzelne Wort), damit das Lernblatt ruhig und edel wirkt.\n`;
+  }
+
+  if (effectiveMode === "sources_plus_model" && activeSources.length > 0) {
+    return `\nQUELLEN-GROUNDING: SKRIPT-QUELLEN PRIMÄR + MODELL/WEB FÜR BEISPIELE & TRANSFER
+Für dieses Notizblatt sind folgende primäre Lernquellen hinterlegt:
+${formatSourceListForPrompt(activeSources)}
+
+VERBINDLICHE GROUNDING-REGELN:
+1. **Skript hat Vorrang:** Durchsuche und lies ZUERST die oben genannten \`_sources/files/...\`-Dateien mit \`grep\` und \`read\`. Alle Definitionen, Fachbegriffe, Systematiken und Klausurinhalte müssen exakt zu diesen Quellen passen.
+2. **Erlaubter Transfer & Zusatzwissen:** Wo die Quellen knapp sind oder ein praktisches Beispiel das Verständnis verbessert, darfst du dein Modellwissen sowie \`webSearch\`/\`webFetch\` nutzen, um anschauliche Beispiele, Eselsbrücken oder Hintergrundkontext zu ergänzen.
+3. **Klare optische Herkunftshinweise (Badges):**
+   - Markiere Ergänzungen/Definitionen aus den hinterlegten Quellen dezent am Absatz-/Satzende mit \`\` \`[Quelle: <Kurztitel>]\` \`\` bzw. \`\` \`[Quelle: <Kurztitel>, S. X]\` \`\`.
+   - Markiere zusätzliche Beispiele oder Erklärungen aus Modell-/Web-Wissen klar unterscheidbar mit \`\` \`[Ergänzung · Transfer]\` \`\` bzw. \`\` \`[Web-Recherche]\` \`\`, damit beim Lernen für die Prüfung sofort sichtbar ist, was aus dem Originalskript stammt und was Zusatzwissen ist.\n`;
+  }
+
+  return `\nQUELLEN-GROUNDING: OFFEN (Modellwissen + aktive Internet-Recherche)
+Für dieses Notizblatt ist kein einschränkendes Skript-Grounding festgelegt.
+- Nutze dein fachliches Wissen und setze bei konkreten Fakten, Definitionen, Studien, Normen oder aktuellen Zusammenhängen aktiv \`webSearch\` und \`webFetch\` ein, um präzise und verlässlich zu ergänzen.
+- **Dezente Herkunftshinweise:** Wenn du inhaltliche Ergänzungen über das vom Nutzer Gesprochene hinaus einfügst, kennzeichne diese dezent am Absatzende mit \`\` \`[Ergänzung]\` \`\` bzw. bei konkreter Online-Recherche mit \`\` \`[Web-Recherche: <Kurzquelle>]\` \`\`, sodass eigene Gedanken und KI-Ergänzungen transparent unterscheidbar bleiben.\n`;
+}
+
 function buildDesignPromptSection(designPrompt) {
   const clean = typeof designPrompt === "string" ? designPrompt.trim() : "";
   if (!clean) {
@@ -130,7 +239,13 @@ function buildElementsGuidance(enabled) {
   return `${allowedBlock}${forbiddenBlock}`;
 }
 
-function buildEnrichPrompt({ noteFileName, mode, designPrompt, enabledElements }) {
+function buildEnrichPrompt({
+  noteFileName,
+  mode,
+  designPrompt,
+  enabledElements,
+  grounding,
+}) {
   const enabled = normalizeEnabledElements(enabledElements);
 
   const modeGuidance =
@@ -143,29 +258,35 @@ function buildEnrichPrompt({ noteFileName, mode, designPrompt, enabledElements }
       : `MODUS: STRUKTURIEREN & FACHLICH ERGÄNZEN (Aktiver Lern-Tutor)
 - Gliedere und veredle den eingesprochenen Rohtext zu einem hochwertigen, ästhetischen Lernblatt auf Deutsch.
 - Glätte mündliche Füllwörter und Satzabbrüche, bewahre aber den persönlichen Lernfokus des Nutzers.
-- Denke fachlich aktiv mit: Ergänze wichtige fehlende Zusammenhänge, präzise Definitionen oder anschauliche Beispiele dort, wo Lücken im Gesagten sind.${
+- Denke fachlich aktiv mit: Ergänze wichtige fehlende Zusammenhänge, präzise Definitionen oder anschauliche Beispiele dort, wo Lücken im Gesagten sind (gemäß den untenstehenden Grounding-Regeln!).${
           enabled.callouts
-            ? "\n- Falls im Gesagten ein fachlicher Irrtum steckt, korrigiere ihn freundlich in einer `> [!achtung]`-Box."
+            ? "\n- Falls im Gesagten ein fachlicher Irrtum oder eine Abweichung zur Quelle steckt, korrigiere ihn freundlich in einer `> [!achtung]`-Box."
             : ""
         }${
           enabled.activeRecallQuiz
-            ? "\n- Erstelle am Ende der Notiz 2–4 aufklappbare Active-Recall-Selbsttestfragen (`<details><summary>...</summary>...</details>`)."
+            ? "\n- Erstelle am Ende der Notiz 2–4 aufklappbare Active-Recall-Selbsttestfragen (`<details><summary>...</summary>...</details>`), passend zum Prüfungsstoff."
             : ""
         }`;
+
+  const sourceStepHint =
+    grounding.activeSources.length > 0 && mode !== "structure_only"
+      ? `2. Durchsuche und lies die oben aufgelisteten hinterlegten Quellen in \`_sources/files/...\` gezielt mit \`grep\` und \`read\` (bzw. \`webFetch\` bei Live-URLs), um das Gesagte gegen den Lehrstoff abzugleichen.\n3. Bearbeite ausschließlich die Datei \`${noteFileName}\` direkt mit dem \`edit\`-Tool (verändere NIEMALS Dateien in \`_sources/\`!) und speichere dort das fertig aufbereitete Markdown-Dokument.`
+      : `2. Bearbeite ausschließlich die Datei \`${noteFileName}\` direkt mit dem \`edit\`-Tool und speichere dort das fertig aufbereitete Markdown-Dokument.`;
 
   return `Du bist der KI-Lernassistent in der macOS-App "Sprechblatt".
 Im aktuellen Arbeitsverzeichnis (einem Notizbuch-Ordner) liegt die Notizdatei \`${noteFileName}\`.
 Der Nutzer hat seine Gedanken frei per Mikrofon auf dieses "Blatt Papier" eingesprochen.
 
 ${modeGuidance}
+${buildGroundingGuidance(grounding, mode)}
 ${buildDesignPromptSection(designPrompt)}
 AUFGABE:
-1. Lies zuerst \`${noteFileName}\` mit dem \`read\`-Tool. Du darfst bei Bedarf mit \`ls\`/\`read\` kurz andere \`.md\`-Notizen im selben Notizbuch überfliegen, um Fachbegriffe konsistent zu halten.
-2. Bearbeite ausschließlich die Datei \`${noteFileName}\` direkt mit dem \`edit\`-Tool und speichere dort das fertig aufbereitete Markdown-Dokument.
+1. Lies zuerst \`${noteFileName}\` mit dem \`read\`-Tool.
+${sourceStepHint}
 
 ${buildElementsGuidance(enabled)}
 
-Antworte zum Schluss nur mit einer kurzen Zusammenfassung auf Deutsch (1–2 Sätze), was du auf dem Blatt strukturiert und ergänzt hast.`;
+Antworte zum Schluss nur mit einer kurzen Zusammenfassung auf Deutsch (1–2 Sätze), was du auf dem Blatt strukturiert und ggf. anhand welcher Quellen ergänzt hast.`;
 }
 
 function buildSelectionPrompt({
@@ -176,6 +297,7 @@ function buildSelectionPrompt({
   mode,
   designPrompt,
   enabledElements,
+  grounding,
 }) {
   const enabled = normalizeEnabledElements(enabledElements);
 
@@ -194,6 +316,7 @@ ${selectedText}
 ANWEISUNG DES NUTZERS FÜR DIESEN BEREICH:
 "${userPrompt}"
 (Grundmodus: ${mode === "structure_only" ? "Strikt bei den vorhandenen Aussagen bleiben" : "Darf fachlich sinnvoll ergänzen & präzisieren"})
+${buildGroundingGuidance(grounding, mode)}
 ${buildDesignPromptSection(designPrompt)}
 ${buildElementsGuidance(enabled)}
 (Ausnahme: Falls der Nutzer in seiner obigen direkten Bereichs-Anweisung explizit nach einem ganz bestimmten Diagrammtyp fragt, hat seine direkte Anweisung Vorrang.)
@@ -212,6 +335,25 @@ function extractReplacement(rawText) {
     return match[1];
   }
   return rawText.trim();
+}
+
+function describeToolStatus(event) {
+  const rawName = String(
+    event?.toolName || event?.name || event?.tool?.name || ""
+  ).toLowerCase();
+  if (rawName.includes("grep") || rawName.includes("glob")) {
+    return "Agent durchsucht deine hinterlegten Quellen…";
+  }
+  if (rawName.includes("read")) {
+    return "Agent liest Notiz & Quellen…";
+  }
+  if (rawName.includes("websearch") || rawName.includes("webfetch")) {
+    return "Agent recherchiert ergänzende Fakten im Web…";
+  }
+  if (rawName.includes("edit")) {
+    return "Agent schreibt das aufbereitete Lernblatt…";
+  }
+  return "Agent bearbeitet das Notizblatt…";
 }
 
 async function handleCommand() {
@@ -312,20 +454,31 @@ async function handleCommand() {
       modelId,
       designPrompt,
       enabledElements,
+      grounding: rawGrounding,
     } = input;
     if (!notebookDir || !noteFileName) {
       throw new Error("notebookDir und noteFileName sind erforderlich.");
     }
 
+    const resolvedMode = mode || "enrich_and_correct";
+    const grounding = normalizeGrounding(rawGrounding);
+    const disallowedTools = resolveDisallowedToolsForEnrich(
+      grounding,
+      resolvedMode
+    );
+
     emit({
       type: "status",
-      message: "Cursor KI Agent wird gestartet…",
+      message:
+        grounding.activeSources.length > 0
+          ? `Cursor KI Agent startet (${grounding.activeSources.length} Quelle${grounding.activeSources.length === 1 ? "" : "n"} aktiv)…`
+          : "Cursor KI Agent startet (Modellwissen + Web-Recherche)…",
     });
 
     await using agent = await Agent.create({
       ...(apiKey ? { apiKey } : {}),
       model: { id: modelId || "composer-2.5" },
-      disallowedTools: ["shell", "delete", "task"],
+      disallowedTools,
       local: {
         cwd: notebookDir,
       },
@@ -333,9 +486,10 @@ async function handleCommand() {
 
     const prompt = buildEnrichPrompt({
       noteFileName,
-      mode: mode || "enrich_and_correct",
+      mode: resolvedMode,
       designPrompt,
       enabledElements,
+      grounding,
     });
 
     const run = await agent.send(prompt);
@@ -360,7 +514,7 @@ async function handleCommand() {
       } else if (event.type === "tool_use" || event.type === "tool_call") {
         emit({
           type: "status",
-          message: "Agent bearbeitet das Notizblatt…",
+          message: describeToolStatus(event),
         });
       } else if (event.type === "summary") {
         emit({
@@ -399,11 +553,19 @@ async function handleCommand() {
       modelId,
       designPrompt,
       enabledElements,
+      grounding: rawGrounding,
     } = input;
 
     if (!notebookDir || !selectedText || !userPrompt) {
       throw new Error("notebookDir, selectedText und userPrompt sind erforderlich.");
     }
+
+    const resolvedMode = mode || "enrich_and_correct";
+    const grounding = normalizeGrounding(rawGrounding);
+    const allowedTools = resolveAllowedToolsForSelection(
+      grounding,
+      resolvedMode
+    );
 
     emit({
       type: "status",
@@ -413,7 +575,7 @@ async function handleCommand() {
     await using agent = await Agent.create({
       ...(apiKey ? { apiKey } : {}),
       model: { id: modelId || "composer-2.5" },
-      tools: ["read", "glob", "grep", "ls"],
+      tools: allowedTools,
       local: {
         cwd: notebookDir,
       },
@@ -424,9 +586,10 @@ async function handleCommand() {
       selectedText,
       userPrompt,
       fullNoteContent: fullNoteContent || selectedText,
-      mode: mode || "enrich_and_correct",
+      mode: resolvedMode,
       designPrompt,
       enabledElements,
+      grounding,
     });
 
     const run = await agent.send(prompt);
@@ -443,6 +606,11 @@ async function handleCommand() {
             });
           }
         }
+      } else if (event.type === "tool_use" || event.type === "tool_call") {
+        emit({
+          type: "status",
+          message: describeToolStatus(event),
+        });
       }
     }
 

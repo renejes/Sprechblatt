@@ -2,6 +2,39 @@ export type SttEngine = "apple_live" | "whisper_metal";
 
 export type EnrichmentMode = "structure_only" | "enrich_and_correct";
 
+export type SourceScope = "notebook" | "note";
+
+export type SourceKind = "text" | "pdf" | "url";
+
+export type GroundingMode =
+  | "strict_sources"
+  | "sources_plus_model"
+  | "open_web";
+
+export interface SourceItem {
+  id: string;
+  scope: SourceScope;
+  noteId: string | null;
+  kind: SourceKind;
+  title: string;
+  fileRelPath: string | null;
+  originalPdfRelPath: string | null;
+  url: string | null;
+  pageCount: number | null;
+  charCount: number;
+  preview: string;
+  createdAt: string;
+  enabled: boolean;
+}
+
+export interface NoteSourcesBundle {
+  notebookId: string;
+  noteId: string;
+  effectiveMode: GroundingMode;
+  configuredMode: GroundingMode | null;
+  sources: SourceItem[];
+}
+
 export interface EnabledElements {
   tables: boolean;
   mermaid: boolean;

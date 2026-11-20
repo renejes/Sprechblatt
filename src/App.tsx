@@ -18,15 +18,18 @@ import {
   AlertCircle,
   ChevronLeft,
   Layers,
+  Paperclip,
 } from "lucide-react";
 import type {
   AppSettings,
   CursorAuthStatus,
   EnabledElements,
   EnrichmentMode,
+  GroundingMode,
   NoteDocument,
   NoteHistory,
   NoteSnapshot,
+  NoteSourcesBundle,
   NoteSummary,
   NotebookSummary,
   SelectionState,
@@ -42,6 +45,7 @@ import {
   enrichNote,
   getCursorAuthStatus,
   getNoteHistory,
+  getNoteSources,
   getSettings,
   getSystemCapabilities,
   listNotebooks,
@@ -64,6 +68,7 @@ import {
 } from "./components/PaperSurface";
 import { SelectionPromptPopover } from "./components/SelectionPromptPopover";
 import { HistoryDrawer } from "./components/HistoryDrawer";
+import { SourcesDrawer } from "./components/SourcesDrawer";
 import { SettingsModal } from "./components/SettingsModal";
 import { NotebookHome } from "./components/NotebookHome";
 
@@ -89,6 +94,28 @@ const QUICK_TOGGLE_ITEMS: Array<{
   { key: "mathFormulas", label: "LaTeX-Formeln" },
   { key: "activeRecallQuiz", label: "Selbsttest-Fragen" },
 ];
+
+function formatGroundingButtonLabel(bundle: NoteSourcesBundle | null): string {
+  const activeCount = bundle
+    ? bundle.sources.filter((s) => s.enabled).length
+    : 0;
+  const mode: GroundingMode = bundle?.effectiveMode ?? "open_web";
+
+  switch (mode) {
+    case "strict_sources":
+      return `Quellen (${activeCount}) · Strikt`;
+    case "sources_plus_model":
+      return `Quellen (${activeCount}) · +Beispiele`;
+    case "open_web":
+      return activeCount > 0
+        ? `Quellen (${activeCount}) · Offen`
+        : "Quellen · Offen (Web)";
+    default: {
+      const _exhaustive: never = mode;
+      return _exhaustive;
+    }
+  }
+}
 
 function appendSpokenSentence(existing: string, spoken: string): string {
   const clean = spoken.trim();
@@ -137,6 +164,8 @@ export function App() {
   // Drawers & Modals & Banner
   const [historyOpen, setHistoryOpen] = useState(false);
   const [noteHistory, setNoteHistory] = useState<NoteHistory | null>(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [noteSources, setNoteSources] = useState<NoteSourcesBundle | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [banner, setBanner] = useState<{
     tone: "info" | "error" | "success";
@@ -234,6 +263,31 @@ export function App() {
     }
     init();
   }, [reloadVault, refreshCapabilities, refreshAuth, showBanner]);
+
+  // Keep NoteSourcesBundle synchronized whenever activeNote changes
+  useEffect(() => {
+    const nbId = activeNote?.notebookId;
+    const nId = activeNote?.id;
+    if (!nbId || !nId) {
+      setNoteSources(null);
+      return;
+    }
+    let cancelled = false;
+    getNoteSources(nbId, nId)
+      .then((bundle) => {
+        if (!cancelled) {
+          setNoteSources(bundle);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNoteSources(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNote?.notebookId, activeNote?.id]);
 
   // Recording timer
   useEffect(() => {
@@ -560,6 +614,7 @@ export function App() {
     }
     setSelection(null);
     setElementsPopoverOpen(false);
+    setSourcesOpen(false);
     const nbs = await listNotebooks();
     setNotebooks(nbs);
     setScreen("home");
@@ -709,6 +764,16 @@ export function App() {
                     {currentNotebook?.title ?? "Notizbuch"}
                   </strong>
                 </div>
+                {activeNote && (
+                  <button
+                    type="button"
+                    className="book-sources-icon-btn"
+                    onClick={() => setSourcesOpen(true)}
+                    title="Modul- & Blatt-Quellen verwalten (PDFs, SRH-Kapitel, Links)"
+                  >
+                    <Paperclip size={14} />
+                  </button>
+                )}
               </div>
 
               {/* Notes Section */}
@@ -847,6 +912,26 @@ export function App() {
               </div>
 
               <div className="top-bar-right">
+                {/* Sources & Grounding Button */}
+                <button
+                  type="button"
+                  className={`ghost-btn grounding-top-btn ${
+                    (noteSources?.sources.filter((s) => s.enabled).length ?? 0) >
+                      0 && noteSources?.effectiveMode !== "open_web"
+                      ? "grounded-active"
+                      : ""
+                  }`}
+                  onClick={() => {
+                    setElementsPopoverOpen(false);
+                    setSourcesOpen(true);
+                  }}
+                  disabled={!activeNote}
+                  title="Quellen (SRH-Kapitel, PDFs, Weblinks) & Grounding-Modus für dieses Blatt verwalten"
+                >
+                  <Paperclip size={14} />
+                  <span>{formatGroundingButtonLabel(noteSources)}</span>
+                </button>
+
                 {/* Quick Feature Toggles Popover */}
                 <div className="elements-dropdown-anchor">
                   <button
@@ -1051,6 +1136,21 @@ export function App() {
             onClose={() => setHistoryOpen(false)}
             onRestoreSnapshot={handleRestoreSnapshot}
           />
+
+          {/* Sources & Grounding Drawer */}
+          {activeNote && (
+            <SourcesDrawer
+              open={sourcesOpen}
+              notebookId={activeNote.notebookId}
+              notebookTitle={currentNotebook?.title ?? "Notizbuch"}
+              noteId={activeNote.id}
+              noteTitle={activeNote.title}
+              bundle={noteSources}
+              onClose={() => setSourcesOpen(false)}
+              onBundleChange={setNoteSources}
+              onNotify={showBanner}
+            />
+          )}
         </>
       )}
 

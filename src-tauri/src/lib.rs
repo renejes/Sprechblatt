@@ -1,11 +1,13 @@
 pub mod agent;
 pub mod settings;
+pub mod sources;
 pub mod stt;
 pub mod vault;
 
 use agent::{CursorAuthStatus, CursorModelItem};
 use serde::{Deserialize, Serialize};
 use settings::{AppSettings, EnrichmentMode, SettingsState};
+use sources::{GroundingMode, NoteSourcesBundle, SourceScope};
 use std::path::PathBuf;
 use stt::{SttManager, WhisperModelInfo};
 use tauri::{AppHandle, State};
@@ -248,6 +250,136 @@ async fn cursor_list_models(
 }
 
 #[tauri::command]
+fn get_note_sources(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    note_id: String,
+) -> Result<NoteSourcesBundle, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::get_note_sources(&vault_root, &notebook_id, &note_id)
+}
+
+#[tauri::command]
+fn add_text_source(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    note_id: String,
+    scope: SourceScope,
+    title: String,
+    content: String,
+) -> Result<NoteSourcesBundle, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::add_text_source(&vault_root, &notebook_id, &note_id, scope, &title, &content)
+}
+
+#[tauri::command]
+fn update_text_source(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    note_id: String,
+    source_id: String,
+    title: String,
+    content: String,
+) -> Result<NoteSourcesBundle, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::update_text_source(
+        &vault_root,
+        &notebook_id,
+        &note_id,
+        &source_id,
+        &title,
+        &content,
+    )
+}
+
+#[tauri::command]
+fn add_pdf_source(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    note_id: String,
+    scope: SourceScope,
+    pdf_path: String,
+    custom_title: Option<String>,
+) -> Result<NoteSourcesBundle, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::add_pdf_source(
+        &app,
+        &vault_root,
+        &notebook_id,
+        &note_id,
+        scope,
+        &pdf_path,
+        custom_title.as_deref(),
+    )
+}
+
+#[tauri::command]
+async fn add_url_source(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    note_id: String,
+    scope: SourceScope,
+    url: String,
+    custom_title: Option<String>,
+) -> Result<NoteSourcesBundle, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::add_url_source(
+        &vault_root,
+        &notebook_id,
+        &note_id,
+        scope,
+        &url,
+        custom_title.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+fn read_source_content(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    source_id: String,
+) -> Result<String, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::read_source_content(&vault_root, &notebook_id, &source_id)
+}
+
+#[tauri::command]
+fn toggle_source_for_note(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    note_id: String,
+    source_id: String,
+    enabled: bool,
+) -> Result<NoteSourcesBundle, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::toggle_source_for_note(&vault_root, &notebook_id, &note_id, &source_id, enabled)
+}
+
+#[tauri::command]
+fn set_note_grounding_mode(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    note_id: String,
+    mode: GroundingMode,
+) -> Result<NoteSourcesBundle, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::set_note_grounding_mode(&vault_root, &notebook_id, &note_id, mode)
+}
+
+#[tauri::command]
+fn delete_source(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+    note_id: String,
+    source_id: String,
+) -> Result<NoteSourcesBundle, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    sources::delete_source(&vault_root, &notebook_id, &note_id, &source_id)
+}
+
+#[tauri::command]
 async fn enrich_note(
     app: AppHandle,
     settings_state: State<'_, SettingsState>,
@@ -272,6 +404,7 @@ async fn enrich_note(
     let notebook_dir = vault::safe_notebook_dir(&vault_root, &notebook_id)?;
     let note_file_name = format!("{}.md", note_id.trim_end_matches(".md"));
     let chosen_mode = mode.unwrap_or_else(|| cfg.enrichment_mode.clone());
+    let grounding = sources::resolve_grounding_payload_for_agent(&vault_root, &notebook_id, &note_id)?;
 
     let summary = agent::enrich_note_with_agent(
         &app,
@@ -279,6 +412,7 @@ async fn enrich_note(
         &notebook_dir,
         &note_file_name,
         chosen_mode,
+        &grounding,
     )
     .await?;
 
@@ -315,6 +449,11 @@ async fn transform_selection(
     let notebook_dir = vault::safe_notebook_dir(&vault_root, &input.notebook_id)?;
     let note_file_name = format!("{}.md", input.note_id.trim_end_matches(".md"));
     let chosen_mode = input.mode.unwrap_or_else(|| cfg.enrichment_mode.clone());
+    let grounding = sources::resolve_grounding_payload_for_agent(
+        &vault_root,
+        &input.notebook_id,
+        &input.note_id,
+    )?;
 
     let replacement = agent::transform_selection_with_agent(
         &app,
@@ -325,6 +464,7 @@ async fn transform_selection(
         &input.user_prompt,
         &input.full_content,
         chosen_mode,
+        &grounding,
     )
     .await?;
 
@@ -442,6 +582,15 @@ pub fn run() {
             append_raw_transcript,
             get_note_history,
             restore_snapshot,
+            get_note_sources,
+            add_text_source,
+            update_text_source,
+            add_pdf_source,
+            add_url_source,
+            read_source_content,
+            toggle_source_for_note,
+            set_note_grounding_mode,
+            delete_source,
             start_recording,
             stop_recording,
             list_whisper_models,

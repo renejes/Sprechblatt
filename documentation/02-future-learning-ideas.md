@@ -1,7 +1,7 @@
 # 02 – Ideen & Ausbaustufen für wirksames Lernen (`sprechblatt`)
 
-**Stand:** 19. November 2026  
-**Status:** Konzeptsammlung für kommende Entwicklungs-Sessions (nach dem Praxistest von v0.1).
+**Stand:** 20. November 2026  
+**Status:** Konzeptsammlung für kommende Entwicklungs-Sessions *(Hinweis: PDF-Studienbriefe, Kapitel-Rohtexte & Weblinks als Grounding-Quellen wurden am 20.11.2026 bereits vollständig umgesetzt – siehe [`01-project-status.md`](01-project-status.md))*.
 
 Dieses Dokument hält weiterführende didaktische Funktionen fest, die perfekt zum Kernprinzip von **Sprechblatt** (*„Sprechen statt Tippen“* + lokales STT + Cursor KI Agent) passen, inklusive konkreter technischer Anknüpfungspunkte an die bestehende Codebasis.
 

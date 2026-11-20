@@ -1,7 +1,8 @@
 # 01 – Projektstatus & Technische Architektur (`sprechblatt`)
 
-**Stand:** 19. November 2026  
+**Stand:** 20. November 2026  
 **Projektpfad:** `/Users/renejesser/Desktop/programming/sprechblatt`  
+**GitHub-Repository:** [`https://github.com/renejes/Sprechblatt`](https://github.com/renejes/Sprechblatt)  
 **Zielplattform:** macOS Desktop (Apple Silicon / macOS 26+), architektonisch vorbereitet für spätere Portierung auf iPadOS (Tauri v2 Mobile).
 
 ---
@@ -14,8 +15,9 @@
 2. **Strukturieren & Visualisieren per Cursor KI Agent:** Erst per aktivem Klick auf **„Formatieren & Ergänzen“** (`⌘ + Shift + F`, bewusst *kein* Sprach-Trigger, um Fehlauslösungen beim Reden zu verhindern) überarbeitet ein lokaler Cursor Agent über das persönliche Cursor-Abo den Rohtext zu einem hochwertigen Lernblatt – inklusive Tabellen, Mermaid-Flowdiagrammen, SVG-Konzeptskizzen, interaktiven Excalidraw-Handskizzen, LaTeX-Formeln, Merksatz-Boxen und aufklappbaren Active-Recall-Selbsttestfragen.
 3. **Gezielte Bereichs-Aufbereitung per Maus-Markierung:** Markiert man mit der Maus einen beliebigen Abschnitt auf dem Blatt (oder wählt an einem visuellen Block *„KI-Prompt“*), erscheint direkt darüber ein schwebendes Prompt-Pop-over, das ausschließlich diesen markierten Bereich transformiert.
 4. **Persönlicher Design-Prompt & Modulare Baustein-Schalter (`enabledElements`):** In den Einstellungen (sowie per Schnell-Dropdown *„Bausteine (x/7)“* direkt oben in der Arbeitsleiste) lässt sich jeder KI-Baustein einzeln an- und ausschalten (`tables`, `mermaid`, `svgSketches`, `excalidraw`, `callouts`, `mathFormulas`, `activeRecallQuiz` – standardmäßig ist `excalidraw` ausgeschaltet). Der Cursor KI Agent erhält nur freigeschaltete Bausteine und ein explizites Verbot für abgeschaltete Elemente. Zusätzlich gibt ein frei definierbarer **Design-Prompt** Stil, Struktur und Tonfall vor.
-5. **Notizbuch-Startbildschirm & Burgunder-Design:** Beim Öffnen startet die App auf einer klaren Notizbuch-Übersicht (`NotebookHome.tsx`) in kühlem Schiefer-/Weiß-Look mit **Burgunder / Weinrot (`#7F1D3A`)** als Fokusfarbe.
-6. **Verlustfreie Historie:** Jede eingesprochene Passage wird unverändert in einer separaten `raw-transcript.md` protokolliert; vor jeder KI-Operation wird automatisch ein wiederherstellbarer Snapshot gespeichert.
+5. **Quellen & Grounding (Notizbuch- & Blatt-Ebene):** Über das Slide-Over **„Quellen & Grounding“** (`SourcesDrawer.tsx`, `src-tauri/src/sources.rs`) lassen sich Lernquellen sowohl fürs ganze **Modul-Notizbuch** (z. B. komplette PDF-Studienbriefe, pro Blatt per Checkbox aktivierbar) als auch für ein einzelnes **Notizblatt** (z. B. 3–6 kopierte Online-Kapitel als Rohtext oder Weblinks) hinterlegen. PDFs werden lokal über Apples `PDFKit` (`sprechblatt-speech-helper extract-pdf`) seitenweise mit Seitenzahlen (`## Seite X`) in `<notebook>/_sources/files/` extrahiert, sodass der Agent sie blitzschnell per `grep`/`read` durchsuchen kann. Pro Blatt ist das Grounding-Verhalten umschaltbar zwischen **„Strikt nur Quellen“** (`webSearch` gesperrt), **„Quellen + Modell/Web“** (Skript-Vorrang + markierte Transfer-Beispiele) und **„Offen (Modell + Web)“** (Modellwissen + aktive Internet-Recherche). Herkunftshinweise (`[Quelle: Kapitel 3, S. 14]` vs. `[Ergänzung · Transfer]`) werden auf dem gerenderten Blatt als dezente Badges dargestellt.
+6. **Notizbuch-Startbildschirm & Burgunder-Design:** Beim Öffnen startet die App auf einer klaren Notizbuch-Übersicht (`NotebookHome.tsx`) in kühlem Schiefer-/Weiß-Look mit **Burgunder / Weinrot (`#7F1D3A`)** als Fokusfarbe.
+7. **Verlustfreie Historie:** Jede eingesprochene Passage wird unverändert in einer separaten `raw-transcript.md` protokolliert; vor jeder KI-Operation wird automatisch ein wiederherstellbarer Snapshot gespeichert.
 
 ---
 
@@ -48,8 +50,10 @@ sprechblatt/
 │       ├── MermaidBlock.tsx               # Live-Rendering & Code-Editor für ```mermaid Blöcke
 │       ├── SvgSketchBlock.tsx             # Sanitized Inline-Rendering & Editor für ```svg Konzeptskizzen
 │       ├── ExcalidrawBlock.tsx            # Interaktive @excalidraw/excalidraw Zeichenfläche für ```excalidraw Blöcke
+│       ├── SourcesDrawer.tsx              # Quellen- & Grounding-Verwaltung (SRH-Kapitel-Rohtext, PDF-Studienbriefe, Weblinks)
 │       ├── HistoryDrawer.tsx              # Slide-Over für Original-Einsprache (raw-transcript.md) & Snapshots
-│       └── SettingsModal.tsx              # Einstellungen (Cursor-Abo-Login, Design-Prompt, STT-Wahl, Whisper-Downloader, Vault)
+│       ├── NotebookHome.tsx               # Notizbuch-Startbildschirm beim Öffnen der App
+│       └── SettingsModal.tsx              # Einstellungen (Cursor-Abo-Login, Design-Prompt, Bausteine, STT-Wahl, Vault)
 └── src-tauri/                             # Tauri v2 / Rust Backend
     ├── Cargo.toml                         # Rust-Crates (tauri 2, whisper-rs + metal, cpal, reqwest, tokio, chrono)
     ├── build.rs                           # Kompiliert automatisch swift-speech-helper/main.swift -> bin/sprechblatt-speech-helper
@@ -58,11 +62,12 @@ sprechblatt/
     ├── capabilities/
     │   └── default.json                   # Tauri v2 Capabilities (core, dialog, shell:allow-open)
     ├── swift-speech-helper/
-    │   └── main.swift                     # Nativer macOS 26 SpeechAnalyzer / SpeechTranscriber Live-Streaming-Helper
+    │   └── main.swift                     # Nativer macOS 26 SpeechAnalyzer + Apple PDFKit Seiten-Textextraktor
     └── src/
         ├── main.rs                        # Binär-Einstiegspunkt
         ├── lib.rs                         # Alle #[tauri::command]-Handler & UTF-16-zu-UTF-8-Selection-Splicing
         ├── settings.rs                    # Persistente Einstellungen (~/Library/Application Support/com.sprechblatt.app/settings.json)
+        ├── sources.rs                     # Quellen-Manifest, Notizbuch-/Blatt-Quellen, PDF/URL-Indexierung & Grounding-Modi
         ├── vault.rs                       # Dateibasierte Notizbücher, .md-Notizen, raw-transcript.md & JSON-Snapshots
         ├── stt.rs                         # SttManager (AppleLive Subprozess + WhisperMetal via cpal/whisper-rs + Modell-Downloader)
         └── agent.rs                       # Rust-Anbindung an agent-bridge/runner.mjs inkl. Streaming-Events
@@ -81,6 +86,10 @@ sprechblatt/
   └── <notebook-slug>/
       ├── _notebook.json                           # Anzeigename, Icon, Erstelldatum
       ├── <notiz-slug>.md                          # Reine Markdown-Datei (direkt vom Cursor Agent bearbeitbar!)
+      ├── _sources/
+      │   ├── manifest.json                        # Notizbuch- & Blatt-Quellen (PDF, Rohtext, URL)
+      │   ├── files/                               # Kopierte PDFs + seitenweise extrahierte .md-Texte für schnelles grep/read
+      │   └── notes/<notiz-slug>.json              # Aktiver Grounding-Modus & abgewählte Quellen pro Blatt
       └── _history/
           └── <notiz-slug>/
               ├── raw-transcript.md                # Chronologisches Protokoll aller eingesprochenen Sätze
@@ -122,10 +131,23 @@ Beide Engines emittieren identische Tauri-Events an das Frontend (`stt:transcrip
 * **Warum `@cursor/sdk` über `agent-bridge/runner.mjs`?**
   * Unterstützt nativ `Cursor.auth.login()` (1-Klick-Browser-Anmeldung, speichert ein 90-Tage-Token unter `~/.cursor/sdk/auth.json` und rechnet direkt gegen den Inklusiv-Pool des persönlichen Cursor-Abos ab; alternativ wird auch ein manueller `CURSOR_API_KEY` unterstützt).
   * **Modellauswahl (`cursorModel`):** In `SettingsModal.tsx` sind sowohl alle im Cursor-Abo-Inklusivpool enthaltenen Modelle (`composer-2.5`, `grok-4.7`, `grok-4.6`, `grok-4.5`, `auto`) als auch Drittanbieter-Modelle (`claude-sonnet-4.5`, `claude-opus-4.6`, `gpt-5.4`, `gemini-2.5-pro`) vorselektierbar. Sobald der Account angemeldet ist, ruft `Cursor.models.list()` dynamisch alle für den Account freigeschalteten Modell-IDs ab; zusätzlich lässt sich jederzeit ein freies Modell-Kürzel eintragen.
-  * Erlaubt präzises Tool-Sandboxing pro Lauf:
-    * **`enrich-note` (Ganzes Blatt):** Startet `Agent.create` mit `local: { cwd: notebookDir }` und `disallowedTools: ["shell", "delete", "task"]`. Der Agent kann die Notiz (und Nachbar-Notizen im Buch) lesen und aktualisiert die `.md`-Datei direkt.
-    * **`transform-selection` (Markierter Bereich):** Startet `Agent.create` mit reinen Lese-Tools (`tools: ["read", "glob", "grep", "ls"]`) und gibt den neuen Baustein in `<replacement>...</replacement>`-Tags zurück. Rust (`splice_markdown_selection` in `lib.rs`) rechnet die JS-UTF-16-Offsets exakt in UTF-8-Byte-Indizes um und ersetzt deterministisch nur den markierten Bereich.
-  * **Wichtiger SDK-Hinweis (bereits berücksichtigt):** `AgentOptions.systemPrompt` wird bewusst *nicht* gesetzt, da dieser Parameter laut `@cursor/sdk`-Typdefinition serverseitig pro Account freigeschaltet sein muss (`InvalidArgument` bei normalen Accounts). Stattdessen fließen Modus (`structure_only` vs. `enrich_and_correct`) sowie der benutzerdefinierte **`designPrompt`** strukturiert in den User-Prompt von `agent.send(...)` ein.
+  * Erlaubt präzises, vom Grounding-Modus abhängiges Tool-Sandboxing pro Lauf:
+    * **`enrich-note` (Ganzes Blatt):** Startet `Agent.create` mit `local: { cwd: notebookDir }`. Im Modus `strict_sources` werden `webSearch` (und sofern keine URL-Quelle aktiv ist auch `webFetch`) technisch über `disallowedTools` deaktiviert, sodass keinerlei externes Internetwissen einfließen kann. In `sources_plus_model` und `open_web` bleiben `webSearch` und `webFetch` aktiv.
+    * **`transform-selection` (Markierter Bereich):** Startet `Agent.create` mit Lese-/Such-Tools (`read`, `glob`, `grep`, `ls` sowie je nach Grounding-Modus `webSearch`/`webFetch`) und gibt den neuen Baustein in `<replacement>...</replacement>`-Tags zurück. Rust (`splice_markdown_selection` in `lib.rs`) rechnet die JS-UTF-16-Offsets exakt in UTF-8-Byte-Indizes um und ersetzt deterministisch nur den markierten Bereich.
+  * **Wichtiger SDK-Hinweis (bereits berücksichtigt):** `AgentOptions.systemPrompt` wird bewusst *nicht* gesetzt, da dieser Parameter laut `@cursor/sdk`-Typdefinition serverseitig pro Account freigeschaltet sein muss (`InvalidArgument` bei normalen Accounts). Stattdessen fließen Modus (`structure_only` vs. `enrich_and_correct`), `grounding`, `enabledElements` sowie der benutzerdefinierte **`designPrompt`** strukturiert in den User-Prompt von `agent.send(...)` ein.
+
+### 3.5 Quellen & Grounding (`src-tauri/src/sources.rs` & `src/components/SourcesDrawer.tsx`)
+
+* **Zweistufige Quellen-Hierarchie:**
+  * **Notizbuch-Quellen (`scope: "notebook"`):** Gelten modulweit für alle Notizblätter eines Notizbuchs (z. B. ein 90-seitiger PDF-Studienbrief) und können auf jedem Blatt individuell per Checkbox an- oder abgewählt werden (`disabledSourceIds` in `_sources/notes/<note-slug>.json`).
+  * **Blatt-Quellen (`scope: "note"`):** Gehören gezielt zu einer einzelnen Lerneinheit (z. B. 3–6 per Copy & Paste eingefügte Online-Kapitel über den Schnell-Workflow *„Speichern & nächstes Kapitel“*). Beim Löschen einer Notiz räumt `cleanup_deleted_note_sources()` ihre Blatt-Quellen automatisch mit auf.
+* **Drei Quellentypen:**
+  * `text`: Direkt als Markdown in `_sources/files/<id>.md` abgelegt und jederzeit im `SourcesDrawer` einsehbar und editierbar.
+  * `pdf`: Original-PDF wird nach `_sources/files/<id>.pdf` kopiert und über `sprechblatt-speech-helper extract-pdf` (Apples natives `PDFKit`) seitenweise mit `## Seite 1`, `## Seite 2` … nach `_sources/files/<id>.extracted.md` extrahiert.
+  * `url`: Öffentlicher Weblink; speichert nach Möglichkeit direkt einen bereinigten Text-Snapshot (`_sources/files/<id>.url.md`) und übergibt zusätzlich die Live-URL für `webFetch`.
+* **Drei Grounding-Modi (`GroundingMode`) & Herkunfts-Badges:**
+  * `strict_sources` (*Strikt nur Quellen*), `sources_plus_model` (*Quellen primär + Modell/Web für Beispiele*) und `open_web` (*Offen: Modellwissen + Web-Recherche*, automatischer Fallback wenn 0 Quellen aktiv sind).
+  * Inline-Code-Tags der Form `` `[Quelle: ...]` `` bzw. `` `[Ergänzung ...]` `` / `` `[Web-Recherche ...]` `` werden in `PaperSurface.tsx` als dezente Weinrot- bzw. Schiefer-Badges (`.source-cite-badge`) gerendert.
 
 ---
 
@@ -135,6 +157,7 @@ Beide Engines emittieren identische Tauri-Events an das Frontend (`stt:transcrip
 * **Einstellungen & System:** `get_settings`, `update_settings`, `get_system_capabilities`
 * **Notizbücher & Notizen:** `list_notebooks`, `create_notebook`, `delete_notebook`, `list_notes`, `create_note`, `read_note`, `save_note`, `delete_note`
 * **Original-Transkript & Historie:** `append_raw_transcript`, `get_note_history`, `restore_snapshot`
+* **Quellen & Grounding:** `get_note_sources`, `add_text_source`, `update_text_source`, `add_pdf_source`, `add_url_source`, `read_source_content`, `toggle_source_for_note`, `set_note_grounding_mode`, `delete_source`
 * **Spracherkennung & Whisper-Modelle:** `start_recording`, `stop_recording`, `list_whisper_models`, `download_whisper_model`, `delete_whisper_model`
 * **Cursor KI Agent:** `cursor_auth_status`, `cursor_login`, `cursor_logout`, `cursor_list_models`, `enrich_note`, `transform_selection`
 

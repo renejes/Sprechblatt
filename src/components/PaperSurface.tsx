@@ -528,6 +528,43 @@ export const PaperSurface = forwardRef<PaperSurfaceHandle, PaperSurfaceProps>(
                   <ReactMarkdown
                     remarkPlugins={[remarkGfm, remarkMath]}
                     rehypePlugins={[rehypeRaw, rehypeKatex]}
+                    components={{
+                      code({ className, children, ...props }) {
+                        const rawText = String(children ?? "");
+                        const trimmed = rawText.trim();
+                        const isBlock =
+                          Boolean(className?.startsWith("language-")) ||
+                          rawText.includes("\n");
+                        if (!isBlock && trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                          const inner = trimmed.slice(1, -1).trim();
+                          if (/^(Quelle|PDF|Kapitel|Skript|Studienbrief|LE\b)/i.test(inner)) {
+                            return (
+                              <span
+                                className="source-cite-badge cite-script"
+                                title="Belegt aus deinen hinterlegten Lernquellen"
+                              >
+                                {inner}
+                              </span>
+                            );
+                          }
+                          if (/^(Ergänzung|Web-Recherche|Transfer)/i.test(inner)) {
+                            return (
+                              <span
+                                className="source-cite-badge cite-external"
+                                title="Ergänzendes Modell- oder Web-Wissen"
+                              >
+                                {inner}
+                              </span>
+                            );
+                          }
+                        }
+                        return (
+                          <code className={className} {...props}>
+                            {children}
+                          </code>
+                        );
+                      },
+                    }}
                   >
                     {htmlReady}
                   </ReactMarkdown>

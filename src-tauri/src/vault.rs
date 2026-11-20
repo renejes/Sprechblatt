@@ -468,6 +468,7 @@ pub fn delete_note(vault_root: &Path, notebook_id: &str, note_id: &str) -> Resul
     if hist.exists() {
         let _ = fs::remove_dir_all(hist);
     }
+    crate::sources::cleanup_deleted_note_sources(vault_root, notebook_id, note_id);
     Ok(())
 }
 

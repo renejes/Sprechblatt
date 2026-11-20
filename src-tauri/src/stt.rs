@@ -133,7 +133,7 @@ impl SttManager {
         }
     }
 
-    fn resolve_apple_helper(app: &AppHandle) -> Option<PathBuf> {
+    pub fn resolve_apple_helper(app: &AppHandle) -> Option<PathBuf> {
         let mut candidates = Vec::new();
         if let Ok(res_dir) = app.path().resource_dir() {
             candidates.push(res_dir.join("bin/sprechblatt-speech-helper"));

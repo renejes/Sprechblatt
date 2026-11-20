@@ -1,4 +1,5 @@
 use crate::settings::{AppSettings, EnrichmentMode};
+use crate::sources::AgentGroundingContext;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -318,6 +319,7 @@ pub async fn enrich_note_with_agent(
     notebook_dir: &Path,
     note_file_name: &str,
     mode: EnrichmentMode,
+    grounding: &AgentGroundingContext,
 ) -> Result<String, String> {
     let mode_str = match mode {
         EnrichmentMode::StructureOnly => "structure_only",
@@ -332,6 +334,7 @@ pub async fn enrich_note_with_agent(
         "apiKey": settings.cursor_api_key,
         "designPrompt": settings.design_prompt,
         "enabledElements": settings.enabled_elements,
+        "grounding": grounding,
     });
 
     let lines = run_bridge_command(app, settings, "enrich-note", Some(payload), true).await?;
@@ -352,6 +355,7 @@ pub async fn transform_selection_with_agent(
     user_prompt: &str,
     full_note_content: &str,
     mode: EnrichmentMode,
+    grounding: &AgentGroundingContext,
 ) -> Result<String, String> {
     let mode_str = match mode {
         EnrichmentMode::StructureOnly => "structure_only",
@@ -369,6 +373,7 @@ pub async fn transform_selection_with_agent(
         "apiKey": settings.cursor_api_key,
         "designPrompt": settings.design_prompt,
         "enabledElements": settings.enabled_elements,
+        "grounding": grounding,
     });
 
     let lines =

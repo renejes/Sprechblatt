@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import PDFKit
 import Speech
 
 struct OutEvent: Encodable {
@@ -13,6 +14,7 @@ struct OutEvent: Encodable {
     var message: String? = nil
     var locale: String? = nil
     var available: Bool? = nil
+    var pageCount: Int? = nil
 }
 
 final class JsonEmitter: @unchecked Sendable {
@@ -267,11 +269,56 @@ func runLiveTranscription(preferredLocaleIdentifier: String) async {
     emitter.emit(OutEvent(type: "stopped", status: "stopped"))
 }
 
+func extractPdfText(atPath pdfPath: String) {
+    let url = URL(fileURLWithPath: pdfPath)
+    guard let doc = PDFDocument(url: url) else {
+        emitter.emit(OutEvent(
+            type: "error",
+            message: "PDF-Datei konnte nicht geöffnet werden: \(pdfPath)"
+        ))
+        Foundation.exit(1)
+    }
+
+    let totalPages = doc.pageCount
+    var sections: [String] = []
+    sections.reserveCapacity(totalPages)
+
+    for idx in 0..<totalPages {
+        let pageNum = idx + 1
+        let rawText = doc.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if rawText.isEmpty {
+            sections.append("## Seite \(pageNum)\n\n*(Kein direkt extrahierbarer Text auf Seite \(pageNum) – ggf. Abbildung oder Scan)*")
+        } else {
+            sections.append("## Seite \(pageNum)\n\n\(rawText)")
+        }
+    }
+
+    let combined = sections.joined(separator: "\n\n---\n\n")
+    emitter.emit(OutEvent(
+        type: "pdf-extracted",
+        text: combined,
+        pageCount: totalPages
+    ))
+}
+
 @main
 struct SpeechHelperApp {
     static func main() async {
         let args = CommandLine.arguments
         let mode = args.count > 1 ? args[1] : "listen"
+
+        if mode == "extract-pdf" {
+            guard args.count > 2 else {
+                emitter.emit(OutEvent(
+                    type: "error",
+                    message: "Pfad zur PDF-Datei fehlt."
+                ))
+                Foundation.exit(1)
+            }
+            extractPdfText(atPath: args[2])
+            return
+        }
+
         let localeId = args.count > 2 ? args[2] : "de-DE"
 
         if #available(macOS 26.0, *) {
