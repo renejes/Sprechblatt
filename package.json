@@ -6,9 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:app": "PATH=\"$HOME/.cargo/bin:$PATH\" tauri dev",
+    "dev:app": "node scripts/stage-agent-bridge.mjs && PATH=\"$HOME/.cargo/bin:$PATH\" tauri dev",
+    "stage:bridge": "node scripts/stage-agent-bridge.mjs",
     "build": "tsc && vite build",
-    "build:app": "PATH=\"$HOME/.cargo/bin:$PATH\" tauri build",
+    "build:app": "node scripts/stage-agent-bridge.mjs && PATH=\"$HOME/.cargo/bin:$PATH\" tauri build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "tauri": "PATH=\"$HOME/.cargo/bin:$PATH\" tauri"

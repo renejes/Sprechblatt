@@ -97,6 +97,18 @@ fn resolve_node_binary(settings: &AppSettings) -> Result<PathBuf, String> {
 }
 
 fn resolve_runner_script(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let bundled_candidates = [
+            res_dir.join("agent-bridge/runner.mjs"),
+            res_dir.join("resources/agent-bridge/runner.mjs"),
+        ];
+        for candidate in bundled_candidates {
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+    }
+
     let dev_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -105,13 +117,6 @@ fn resolve_runner_script(app: &AppHandle) -> Result<PathBuf, String> {
 
     if dev_script.exists() {
         return Ok(dev_script);
-    }
-
-    if let Ok(res_dir) = app.path().resource_dir() {
-        let bundled = res_dir.join("agent-bridge/runner.mjs");
-        if bundled.exists() {
-            return Ok(bundled);
-        }
     }
 
     Err("Cursor SDK Runner (agent-bridge/runner.mjs) wurde nicht gefunden.".to_string())
@@ -126,10 +131,12 @@ async fn run_bridge_command(
 ) -> Result<Vec<RunnerLine>, String> {
     let node_bin = resolve_node_binary(settings)?;
     let script_path = resolve_runner_script(app)?;
-    let script_root = script_path
-        .parent()
-        .and_then(|p| p.parent())
-        .unwrap_or_else(|| Path::new("."));
+    let script_dir = script_path.parent().unwrap_or_else(|| Path::new("."));
+    let script_root = if script_dir.join("node_modules").exists() {
+        script_dir
+    } else {
+        script_dir.parent().unwrap_or(script_dir)
+    };
 
     let mut cmd = Command::new(node_bin);
     cmd.arg(&script_path)
