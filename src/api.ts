@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { open as openExternal } from "@tauri-apps/plugin-shell";
 import type {
   AgentProgressEvent,
@@ -17,6 +17,7 @@ import type {
   NoteSourcesBundle,
   NoteSummary,
   NotebookSummary,
+  PdfExportResult,
   SourceScope,
   SttStatusPayload,
   SystemCapabilities,
@@ -70,6 +71,37 @@ export async function readNote(
   noteId: string
 ): Promise<NoteDocument> {
   return invoke<NoteDocument>("read_note", { notebookId, noteId });
+}
+
+export async function readNotebookNotes(
+  notebookId: string
+): Promise<NoteDocument[]> {
+  return invoke<NoteDocument[]>("read_notebook_notes", { notebookId });
+}
+
+export async function pickPdfSavePath(
+  suggestedFilename: string,
+  title: string
+): Promise<string | null> {
+  const chosen = await saveDialog({
+    defaultPath: suggestedFilename,
+    filters: [{ name: "PDF-Dokument", extensions: ["pdf"] }],
+    title,
+  });
+  return typeof chosen === "string" ? chosen : null;
+}
+
+export async function exportHtmlToPdf(params: {
+  html: string;
+  outputPath: string;
+  footerTitle: string;
+  skipFirstFooter: boolean;
+}): Promise<PdfExportResult> {
+  return invoke<PdfExportResult>("export_html_to_pdf", params);
+}
+
+export async function openExportedPdf(path: string): Promise<void> {
+  return invoke<void>("open_exported_pdf", { path });
 }
 
 export async function saveNote(

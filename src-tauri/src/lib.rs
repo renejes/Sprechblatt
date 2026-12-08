@@ -1,10 +1,12 @@
 pub mod agent;
+pub mod pdf;
 pub mod settings;
 pub mod sources;
 pub mod stt;
 pub mod vault;
 
 use agent::{CursorAuthStatus, CursorModelItem};
+use pdf::PdfExportResult;
 use serde::{Deserialize, Serialize};
 use settings::{AppSettings, EnrichmentMode, SettingsState};
 use sources::{GroundingMode, NoteSourcesBundle, SourceScope};
@@ -125,6 +127,38 @@ fn read_note(
 ) -> Result<NoteDocument, String> {
     let vault_root = PathBuf::from(state.get().vault_path);
     vault::read_note(&vault_root, &notebook_id, &note_id)
+}
+
+#[tauri::command]
+fn read_notebook_notes(
+    state: State<'_, SettingsState>,
+    notebook_id: String,
+) -> Result<Vec<NoteDocument>, String> {
+    let vault_root = PathBuf::from(state.get().vault_path);
+    let summaries = vault::list_notes(&vault_root, &notebook_id)?;
+    let mut docs = Vec::with_capacity(summaries.len());
+    for summary in summaries {
+        if let Ok(doc) = vault::read_note(&vault_root, &notebook_id, &summary.id) {
+            docs.push(doc);
+        }
+    }
+    Ok(docs)
+}
+
+#[tauri::command]
+async fn export_html_to_pdf(
+    app: AppHandle,
+    html: String,
+    output_path: String,
+    footer_title: String,
+    skip_first_footer: bool,
+) -> Result<PdfExportResult, String> {
+    pdf::export_html_to_pdf(app, html, output_path, footer_title, skip_first_footer).await
+}
+
+#[tauri::command]
+fn open_exported_pdf(path: String) -> Result<(), String> {
+    pdf::open_exported_pdf(&path)
 }
 
 #[tauri::command]
@@ -577,6 +611,9 @@ pub fn run() {
             list_notes,
             create_note,
             read_note,
+            read_notebook_notes,
+            export_html_to_pdf,
+            open_exported_pdf,
             save_note,
             delete_note,
             append_raw_transcript,

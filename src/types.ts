@@ -222,3 +222,8 @@ export interface SelectionState {
     width: number;
   };
 }
+
+export interface PdfExportResult {
+  outputPath: string;
+  pageCount: number;
+}

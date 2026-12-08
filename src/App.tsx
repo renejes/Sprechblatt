@@ -19,6 +19,9 @@ import {
   ChevronLeft,
   Layers,
   Paperclip,
+  FileDown,
+  BookCopy,
+  ExternalLink,
 } from "lucide-react";
 import type {
   AppSettings,
@@ -43,6 +46,7 @@ import {
   deleteNote,
   deleteNotebook,
   enrichNote,
+  exportHtmlToPdf,
   getCursorAuthStatus,
   getNoteHistory,
   getNoteSources,
@@ -54,7 +58,10 @@ import {
   onSttLevel,
   onSttStatus,
   onSttTranscript,
+  openExportedPdf,
+  pickPdfSavePath,
   readNote,
+  readNotebookNotes,
   restoreSnapshot,
   saveNote,
   startRecording,
@@ -62,6 +69,11 @@ import {
   transformSelection,
   updateSettings,
 } from "./api";
+import {
+  buildNotebookPdfHtml,
+  buildWorksheetPdfHtml,
+  sanitizePdfFilename,
+} from "./utils/pdfExport";
 import {
   PaperSurface,
   type PaperSurfaceHandle,
@@ -145,6 +157,12 @@ export function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [elementsPopoverOpen, setElementsPopoverOpen] = useState(false);
+  const [exportPopoverOpen, setExportPopoverOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingNotebookId, setExportingNotebookId] = useState<string | null>(
+    null
+  );
+  const [exportStatusMessage, setExportStatusMessage] = useState("");
 
   const [viewMode, setViewMode] = useState<"paper" | "raw">("paper");
   const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
@@ -170,6 +188,10 @@ export function App() {
   const [banner, setBanner] = useState<{
     tone: "info" | "error" | "success";
     text: string;
+    action?: {
+      label: string;
+      onClick: () => void;
+    };
   } | null>(null);
 
   // Refs for stable event listener access
@@ -179,11 +201,18 @@ export function App() {
   const saveTimerRef = useRef<number | null>(null);
 
   const showBanner = useCallback(
-    (tone: "info" | "error" | "success", text: string) => {
-      setBanner({ tone, text });
-      window.setTimeout(() => {
-        setBanner((prev) => (prev?.text === text ? null : prev));
-      }, 5200);
+    (
+      tone: "info" | "error" | "success",
+      text: string,
+      action?: { label: string; onClick: () => void }
+    ) => {
+      setBanner({ tone, text, action });
+      window.setTimeout(
+        () => {
+          setBanner((prev) => (prev?.text === text ? null : prev));
+        },
+        action ? 9000 : 5200
+      );
     },
     []
   );
@@ -614,6 +643,7 @@ export function App() {
     }
     setSelection(null);
     setElementsPopoverOpen(false);
+    setExportPopoverOpen(false);
     setSourcesOpen(false);
     const nbs = await listNotebooks();
     setNotebooks(nbs);
@@ -688,6 +718,146 @@ export function App() {
     }
   };
 
+  const handleExportCurrentNotePdf = async () => {
+    const current = activeNoteRef.current;
+    if (!current || exportingPdf) return;
+    setExportPopoverOpen(false);
+
+    try {
+      const notebookTitle = currentNotebook?.title ?? "Sprechblatt";
+      const outputPath = await pickPdfSavePath(
+        sanitizePdfFilename(current.title),
+        "Arbeitsblatt als PDF speichern"
+      );
+      if (!outputPath) return;
+
+      setExportingPdf(true);
+      setExportStatusMessage(
+        `Arbeitsblatt „${current.title}“ wird als PDF erstellt…`
+      );
+
+      const built = await buildWorksheetPdfHtml({
+        notebookTitle,
+        note: current,
+      });
+      const result = await exportHtmlToPdf({
+        html: built.html,
+        outputPath,
+        footerTitle: built.footerTitle,
+        skipFirstFooter: built.skipFirstFooter,
+      });
+
+      const pagesLabel =
+        result.pageCount === 1 ? "1 Seite" : `${result.pageCount} Seiten`;
+      showBanner(
+        "success",
+        `Arbeitsblatt als PDF gespeichert (${pagesLabel}).`,
+        {
+          label: "PDF öffnen",
+          onClick: () => {
+            openExportedPdf(result.outputPath).catch((err) =>
+              showBanner(
+                "error",
+                err instanceof Error ? err.message : String(err)
+              )
+            );
+          },
+        }
+      );
+    } catch (err) {
+      showBanner(
+        "error",
+        err instanceof Error ? err.message : "PDF-Export fehlgeschlagen"
+      );
+    } finally {
+      setExportingPdf(false);
+      setExportStatusMessage("");
+    }
+  };
+
+  const handleExportNotebookPdf = async (targetNotebook?: NotebookSummary) => {
+    const nb = targetNotebook ?? currentNotebook;
+    if (!nb || exportingPdf) return;
+    setExportPopoverOpen(false);
+
+    try {
+      const loadedNotes = await readNotebookNotes(nb.id);
+      if (loadedNotes.length === 0) {
+        showBanner(
+          "info",
+          `Das Notizbuch „${nb.title}“ enthält noch keine Arbeitsblätter.`
+        );
+        return;
+      }
+
+      const outputPath = await pickPdfSavePath(
+        sanitizePdfFilename(nb.title),
+        "Notizbuch als PDF speichern"
+      );
+      if (!outputPath) return;
+
+      setExportingPdf(true);
+      setExportingNotebookId(nb.id);
+      setExportStatusMessage(
+        `Notizbuch „${nb.title}“ (${loadedNotes.length} ${
+          loadedNotes.length === 1 ? "Blatt" : "Blätter"
+        }) wird als PDF erstellt…`
+      );
+
+      // Include latest in-memory edits if the currently active note belongs to this notebook
+      const liveNote = activeNoteRef.current;
+      const mergedNotes = loadedNotes.map((doc) =>
+        liveNote && liveNote.notebookId === nb.id && liveNote.id === doc.id
+          ? liveNote
+          : doc
+      );
+
+      const built = await buildNotebookPdfHtml({
+        notebookTitle: nb.title,
+        notes: mergedNotes,
+      });
+      const result = await exportHtmlToPdf({
+        html: built.html,
+        outputPath,
+        footerTitle: built.footerTitle,
+        skipFirstFooter: built.skipFirstFooter,
+      });
+
+      const sheetsLabel =
+        mergedNotes.length === 1
+          ? "1 Blatt"
+          : `${mergedNotes.length} Blätter`;
+      const pagesLabel =
+        result.pageCount === 1 ? "1 Seite" : `${result.pageCount} Seiten`;
+      showBanner(
+        "success",
+        `Notizbuch „${nb.title}“ als PDF gespeichert (${sheetsLabel} · ${pagesLabel}).`,
+        {
+          label: "PDF öffnen",
+          onClick: () => {
+            openExportedPdf(result.outputPath).catch((err) =>
+              showBanner(
+                "error",
+                err instanceof Error ? err.message : String(err)
+              )
+            );
+          },
+        }
+      );
+    } catch (err) {
+      showBanner(
+        "error",
+        err instanceof Error
+          ? err.message
+          : "Notizbuch-PDF-Export fehlgeschlagen"
+      );
+    } finally {
+      setExportingPdf(false);
+      setExportingNotebookId(null);
+      setExportStatusMessage("");
+    }
+  };
+
   const formatTimer = (secs: number): string => {
     const mins = Math.floor(secs / 60)
       .toString()
@@ -715,6 +885,23 @@ export function App() {
                 <CheckCircle2 size={15} />
               )}
               <span>{banner.text}</span>
+              {banner.action && (
+                <button
+                  type="button"
+                  className="toast-action-btn"
+                  onClick={banner.action.onClick}
+                >
+                  <ExternalLink size={12} />
+                  <span>{banner.action.label}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {exportingPdf && (
+            <div className="toast-banner toast-info">
+              <Loader2 size={15} className="spin" />
+              <span>{exportStatusMessage || "PDF wird erstellt…"}</span>
             </div>
           )}
 
@@ -723,9 +910,11 @@ export function App() {
             vaultPath={settings?.vaultPath ?? ""}
             authStatus={authStatus}
             hasApiKey={Boolean(settings?.cursorApiKey.trim())}
+            exportingNotebookId={exportingNotebookId}
             onSelectNotebook={handleOpenNotebookFromHome}
             onCreateNotebook={handleCreateNotebookByTitle}
             onDeleteNotebook={handleDeleteNotebook}
+            onExportNotebookPdf={handleExportNotebookPdf}
             onOpenSettings={() => setSettingsOpen(true)}
           />
         </>
@@ -764,16 +953,34 @@ export function App() {
                     {currentNotebook?.title ?? "Notizbuch"}
                   </strong>
                 </div>
-                {activeNote && (
-                  <button
-                    type="button"
-                    className="book-sources-icon-btn"
-                    onClick={() => setSourcesOpen(true)}
-                    title="Modul- & Blatt-Quellen verwalten (PDFs, SRH-Kapitel, Links)"
-                  >
-                    <Paperclip size={14} />
-                  </button>
-                )}
+                <div className="active-book-actions">
+                  {currentNotebook && (
+                    <button
+                      type="button"
+                      className="book-sources-icon-btn"
+                      onClick={() => handleExportNotebookPdf(currentNotebook)}
+                      disabled={exportingPdf || notes.length === 0}
+                      title="Ganzes Notizbuch als PDF exportieren (mit Deckblatt & Inhaltsverzeichnis)"
+                    >
+                      {exportingPdf &&
+                      exportingNotebookId === currentNotebook.id ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : (
+                        <FileDown size={14} />
+                      )}
+                    </button>
+                  )}
+                  {activeNote && (
+                    <button
+                      type="button"
+                      className="book-sources-icon-btn"
+                      onClick={() => setSourcesOpen(true)}
+                      title="Modul- & Blatt-Quellen verwalten (PDFs, SRH-Kapitel, Links)"
+                    >
+                      <Paperclip size={14} />
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Notes Section */}
@@ -857,7 +1064,10 @@ export function App() {
           {/* Main Workspace */}
           <main
             className="workspace-main"
-            onClick={() => setElementsPopoverOpen(false)}
+            onClick={() => {
+              setElementsPopoverOpen(false);
+              setExportPopoverOpen(false);
+            }}
           >
             {/* Top Action Bar */}
             <header
@@ -906,12 +1116,12 @@ export function App() {
                   </button>
                 </div>
 
-                <span className="save-indicator">
+                <span className="save-indicator" data-tauri-drag-region>
                   {saveState === "saving" ? "Speichert…" : "Gespeichert"}
                 </span>
               </div>
 
-              <div className="top-bar-right">
+              <div className="top-bar-right" data-tauri-drag-region>
                 {/* Sources & Grounding Button */}
                 <button
                   type="button"
@@ -923,6 +1133,7 @@ export function App() {
                   }`}
                   onClick={() => {
                     setElementsPopoverOpen(false);
+                    setExportPopoverOpen(false);
                     setSourcesOpen(true);
                   }}
                   disabled={!activeNote}
@@ -937,7 +1148,10 @@ export function App() {
                   <button
                     type="button"
                     className={`ghost-btn ${elementsPopoverOpen ? "active-ghost" : ""}`}
-                    onClick={() => setElementsPopoverOpen((v) => !v)}
+                    onClick={() => {
+                      setExportPopoverOpen(false);
+                      setElementsPopoverOpen((v) => !v);
+                    }}
                     title="Einzelne KI-Funktionen (Mermaid, Excalidraw, SVG, Tabellen …) an- und ausschalten"
                   >
                     <Layers size={14} />
@@ -1017,16 +1231,86 @@ export function App() {
                   <History size={15} />
                   <span>Original &amp; Verlauf</span>
                 </button>
+
+                {/* PDF Export Dropdown (Single Worksheet & Full Notebook) */}
+                <div className="elements-dropdown-anchor">
+                  <button
+                    type="button"
+                    className={`ghost-btn ${
+                      exportPopoverOpen ? "active-ghost" : ""
+                    }`}
+                    onClick={() => {
+                      setElementsPopoverOpen(false);
+                      setExportPopoverOpen((v) => !v);
+                    }}
+                    disabled={(!activeNote && notes.length === 0) || exportingPdf}
+                    title="Aktuelles Arbeitsblatt oder ganzes Notizbuch als PDF exportieren"
+                  >
+                    {exportingPdf ? (
+                      <Loader2 size={14} className="spin" />
+                    ) : (
+                      <FileDown size={14} />
+                    )}
+                    <span>{exportingPdf ? "Exportiert…" : "PDF"}</span>
+                  </button>
+
+                  {exportPopoverOpen && (
+                    <div className="elements-quick-popover export-quick-popover">
+                      <div className="elements-popover-title">
+                        Als PDF exportieren (DIN A4)
+                      </div>
+
+                      <button
+                        type="button"
+                        className="export-menu-item"
+                        onClick={handleExportCurrentNotePdf}
+                        disabled={!activeNote || exportingPdf}
+                      >
+                        <span className="export-menu-icon">
+                          <FileText size={15} />
+                        </span>
+                        <span className="export-menu-text">
+                          <strong>Dieses Arbeitsblatt</strong>
+                          <span className="truncate">
+                            {activeNote?.title ?? "Aktuelles Blatt"}
+                          </span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="export-menu-item"
+                        onClick={() => handleExportNotebookPdf(currentNotebook)}
+                        disabled={!currentNotebook || notes.length === 0 || exportingPdf}
+                      >
+                        <span className="export-menu-icon">
+                          <BookCopy size={15} />
+                        </span>
+                        <span className="export-menu-text">
+                          <strong>Ganzes Notizbuch</strong>
+                          <span className="truncate">
+                            Deckblatt, Inhalt &amp;{" "}
+                            {notes.length === 1
+                              ? "1 Blatt"
+                              : `${notes.length} Blätter`}
+                          </span>
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </header>
 
-            {/* Agent Live Progress Banner */}
-            {agentBusy && (
+            {/* Agent / PDF Export Live Progress Banner */}
+            {(agentBusy || exportingPdf) && (
               <div className="agent-progress-bar">
                 <Loader2 size={14} className="spin" />
                 <span>
-                  {agentStatusMessage ||
-                    "Cursor KI Agent arbeitet an deinem Blatt…"}
+                  {exportingPdf
+                    ? exportStatusMessage || "PDF wird erstellt…"
+                    : agentStatusMessage ||
+                      "Cursor KI Agent arbeitet an deinem Blatt…"}
                 </span>
               </div>
             )}
@@ -1040,6 +1324,16 @@ export function App() {
                   <CheckCircle2 size={15} />
                 )}
                 <span>{banner.text}</span>
+                {banner.action && (
+                  <button
+                    type="button"
+                    className="toast-action-btn"
+                    onClick={banner.action.onClick}
+                  >
+                    <ExternalLink size={12} />
+                    <span>{banner.action.label}</span>
+                  </button>
+                )}
               </div>
             )}
 

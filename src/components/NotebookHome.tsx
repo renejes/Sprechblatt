@@ -8,6 +8,8 @@ import {
   Trash2,
   ArrowRight,
   FileText,
+  FileDown,
+  Loader2,
 } from "lucide-react";
 import type { CursorAuthStatus, NotebookSummary } from "../types";
 
@@ -16,9 +18,11 @@ interface NotebookHomeProps {
   vaultPath: string;
   authStatus: CursorAuthStatus | null;
   hasApiKey: boolean;
+  exportingNotebookId: string | null;
   onSelectNotebook: (notebookId: string) => void;
   onCreateNotebook: (title: string) => Promise<void>;
   onDeleteNotebook: (notebookId: string) => Promise<void>;
+  onExportNotebookPdf: (notebook: NotebookSummary) => Promise<void>;
   onOpenSettings: () => void;
 }
 
@@ -37,9 +41,11 @@ export function NotebookHome({
   vaultPath,
   authStatus,
   hasApiKey,
+  exportingNotebookId,
   onSelectNotebook,
   onCreateNotebook,
   onDeleteNotebook,
+  onExportNotebookPdf,
   onOpenSettings,
 }: NotebookHomeProps) {
   const [query, setQuery] = useState("");
@@ -70,7 +76,7 @@ export function NotebookHome({
           <span data-tauri-drag-region>Sprechblatt</span>
         </div>
 
-        <div className="home-topbar-actions">
+        <div className="home-topbar-actions" data-tauri-drag-region>
           <button
             type="button"
             className="vault-pill-btn"
@@ -179,19 +185,43 @@ export function NotebookHome({
                   <span className="notebook-cover-icon">
                     <BookOpen size={18} />
                   </span>
-                  {notebooks.length > 1 && (
+                  <div className="cover-card-actions">
                     <button
                       type="button"
-                      className="cover-delete-btn"
+                      className={`cover-export-btn ${
+                        exportingNotebookId === nb.id ? "busy" : ""
+                      }`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onDeleteNotebook(nb.id);
+                        onExportNotebookPdf(nb);
                       }}
-                      title="Notizbuch löschen"
+                      disabled={exportingNotebookId !== null || nb.noteCount === 0}
+                      title={
+                        nb.noteCount === 0
+                          ? "Noch keine Blätter zum Exportieren vorhanden"
+                          : "Ganzes Notizbuch als PDF exportieren"
+                      }
                     >
-                      <Trash2 size={14} />
+                      {exportingNotebookId === nb.id ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : (
+                        <FileDown size={14} />
+                      )}
                     </button>
-                  )}
+                    {notebooks.length > 1 && (
+                      <button
+                        type="button"
+                        className="cover-delete-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteNotebook(nb.id);
+                        }}
+                        title="Notizbuch löschen"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <h3 className="notebook-cover-title">{nb.title}</h3>

@@ -1,8 +1,11 @@
+import AppKit
 import AVFoundation
+import CoreGraphics
 import CoreMedia
 import Foundation
 import PDFKit
 import Speech
+import WebKit
 
 struct OutEvent: Encodable {
     let type: String
@@ -301,9 +304,285 @@ func extractPdfText(atPath pdfPath: String) {
     ))
 }
 
+@MainActor
+final class PdfRenderController: NSObject, WKNavigationDelegate {
+    nonisolated(unsafe) static var active: PdfRenderController?
+
+    private let webView: WKWebView
+    private let window: NSWindow
+    private let outputPath: String
+    private let tempRawPdfPath: String
+    private let footerTitle: String
+    private let skipFirstFooter: Bool
+    private var finished = false
+
+    init(htmlPath: String, outputPath: String, footerTitle: String, skipFirstFooter: Bool) {
+        self.outputPath = outputPath
+        let uniqueSuffix = UUID().uuidString
+        self.tempRawPdfPath = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("sprechblatt-raw-\(uniqueSuffix).pdf")
+        self.footerTitle = footerTitle
+        self.skipFirstFooter = skipFirstFooter
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.setValue(true, forKey: "shouldPrintBackgrounds")
+
+        // DIN A4 printable area with 20mm L/R/Top and 24mm Bottom margins (481.9pt x 717.2pt -> 643 x 956 CSS px at 96dpi)
+        let contentRect = NSRect(x: 0, y: 0, width: 643, height: 956)
+        self.webView = WKWebView(frame: contentRect, configuration: config)
+        self.window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 643, height: 956),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        self.window.alphaValue = 0.0
+        self.window.isReleasedWhenClosed = false
+        self.window.contentView = self.webView
+        self.window.orderBack(nil)
+        super.init()
+        self.webView.navigationDelegate = self
+
+        let htmlURL = URL(fileURLWithPath: htmlPath)
+        self.webView.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30.0) { [weak self] in
+            guard let self, !self.finished else { return }
+            self.failAndExit("Zeitüberschreitung beim Erstellen der PDF-Datei.")
+        }
+    }
+
+    private func failAndExit(_ message: String) {
+        guard !finished else { return }
+        finished = true
+        try? FileManager.default.removeItem(atPath: tempRawPdfPath)
+        emitter.emit(OutEvent(type: "error", message: message))
+        Foundation.exit(1)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // Wait for embedded @font-face (KaTeX) fonts to settle without relying on requestAnimationFrame
+        webView.callAsyncJavaScript(
+            "if (document.fonts && document.fonts.ready) { try { await document.fonts.ready; } catch (e) {} } return true;",
+            arguments: [:],
+            in: nil,
+            in: .page
+        ) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                self?.runPrintOperation()
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failAndExit("HTML-Vorlage konnte nicht gerendert werden: \(error.localizedDescription)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failAndExit("HTML-Vorlage konnte nicht geladen werden: \(error.localizedDescription)")
+    }
+
+    private func runPrintOperation() {
+        guard !finished else { return }
+        let printInfo = NSPrintInfo()
+        printInfo.paperSize = NSSize(width: 595.28, height: 841.89) // DIN A4 (210 × 297 mm)
+        printInfo.orientation = .portrait
+        printInfo.topMargin = 56.7    // 20 mm
+        printInfo.bottomMargin = 68.0 // 24 mm (generous clearance above footer)
+        printInfo.leftMargin = 56.7   // 20 mm
+        printInfo.rightMargin = 56.7  // 20 mm
+        printInfo.isHorizontallyCentered = false
+        printInfo.isVerticallyCentered = false
+        printInfo.horizontalPagination = .fit
+        printInfo.verticalPagination = .automatic
+        printInfo.jobDisposition = .save
+        printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = URL(fileURLWithPath: tempRawPdfPath)
+        printInfo.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] = false
+
+        let op = webView.printOperation(with: printInfo)
+        op.showsPrintPanel = false
+        op.showsProgressPanel = false
+        op.runModal(
+            for: window,
+            delegate: self,
+            didRun: #selector(printOperationDidRun(_:success:contextInfo:)),
+            contextInfo: nil
+        )
+    }
+
+    @objc private func printOperationDidRun(
+        _ printOperation: NSPrintOperation,
+        success: Bool,
+        contextInfo: UnsafeMutableRawPointer?
+    ) {
+        guard !finished else { return }
+        defer {
+            try? FileManager.default.removeItem(atPath: tempRawPdfPath)
+        }
+        guard success else {
+            failAndExit("macOS PDF-Druckvorgang wurde nicht erfolgreich abgeschlossen.")
+            return
+        }
+        do {
+            let pageCount = try stampPdfFooters(
+                rawPdfPath: tempRawPdfPath,
+                outputPdfPath: outputPath,
+                footerTitle: footerTitle,
+                skipFirstFooter: skipFirstFooter
+            )
+            finished = true
+            emitter.emit(OutEvent(type: "pdf-rendered", pageCount: pageCount))
+            Foundation.exit(0)
+        } catch {
+            failAndExit("PDF-Nachbearbeitung fehlgeschlagen: \(error.localizedDescription)")
+        }
+    }
+}
+
+func stampPdfFooters(
+    rawPdfPath: String,
+    outputPdfPath: String,
+    footerTitle: String,
+    skipFirstFooter: Bool
+) throws -> Int {
+    let rawURL = URL(fileURLWithPath: rawPdfPath)
+    let outURL = URL(fileURLWithPath: outputPdfPath)
+
+    guard let srcDoc = CGPDFDocument(rawURL as CFURL) else {
+        throw NSError(
+            domain: "SprechblattPDF",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Temporäre PDF-Datei konnte nicht gelesen werden."]
+        )
+    }
+
+    let pageCount = srcDoc.numberOfPages
+    guard pageCount > 0 else {
+        throw NSError(
+            domain: "SprechblattPDF",
+            code: 2,
+            userInfo: [NSLocalizedDescriptionKey: "Es wurden keine PDF-Seiten erzeugt."]
+        )
+    }
+
+    let parentDir = outURL.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+
+    var defaultBox = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
+    guard let ctx = CGContext(outURL as CFURL, mediaBox: &defaultBox, nil) else {
+        throw NSError(
+            domain: "SprechblattPDF",
+            code: 3,
+            userInfo: [NSLocalizedDescriptionKey: "Ziel-PDF-Datei konnte nicht geschrieben werden."]
+        )
+    }
+
+    let leftMargin: CGFloat = 56.7
+    let rightMargin: CGFloat = 56.7
+    let footerFont = NSFont.systemFont(ofSize: 8.5, weight: .regular)
+    let footerColor = NSColor(calibratedRed: 0.44, green: 0.44, blue: 0.48, alpha: 1.0)
+    let lineColor = NSColor(calibratedRed: 0.89, green: 0.89, blue: 0.92, alpha: 1.0)
+
+    let leftStyle = NSMutableParagraphStyle()
+    leftStyle.alignment = .left
+    leftStyle.lineBreakMode = .byTruncatingTail
+    let leftAttrs: [NSAttributedString.Key: Any] = [
+        .font: footerFont,
+        .foregroundColor: footerColor,
+        .paragraphStyle: leftStyle,
+    ]
+
+    let rightStyle = NSMutableParagraphStyle()
+    rightStyle.alignment = .right
+    let rightAttrs: [NSAttributedString.Key: Any] = [
+        .font: footerFont,
+        .foregroundColor: footerColor,
+        .paragraphStyle: rightStyle,
+    ]
+
+    for idx in 1...pageCount {
+        guard let page = srcDoc.page(at: idx) else { continue }
+        var pageBox = page.getBoxRect(.mediaBox)
+        ctx.beginPage(mediaBox: &pageBox)
+        ctx.drawPDFPage(page)
+
+        let shouldDrawFooter = !(skipFirstFooter && idx == 1)
+        if shouldDrawFooter {
+            ctx.saveGState()
+            let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
+
+            lineColor.setStroke()
+            let divider = NSBezierPath()
+            divider.lineWidth = 0.6
+            divider.move(to: NSPoint(x: leftMargin, y: 40))
+            divider.line(to: NSPoint(x: pageBox.width - rightMargin, y: 40))
+            divider.stroke()
+
+            let contentWidth = pageBox.width - leftMargin - rightMargin
+            let leftRect = NSRect(x: leftMargin, y: 22, width: contentWidth * 0.74, height: 13)
+            let rightRect = NSRect(x: leftMargin + contentWidth * 0.74, y: 22, width: contentWidth * 0.26, height: 13)
+
+            (footerTitle as NSString).draw(in: leftRect, withAttributes: leftAttrs)
+            ("Seite \(idx) / \(pageCount)" as NSString).draw(in: rightRect, withAttributes: rightAttrs)
+
+            NSGraphicsContext.restoreGraphicsState()
+            ctx.restoreGState()
+        }
+
+        ctx.endPage()
+    }
+
+    ctx.closePDF()
+    return pageCount
+}
+
+@MainActor
+func runRenderPdf(args: [String]) {
+    guard args.count >= 4 else {
+        emitter.emit(OutEvent(
+            type: "error",
+            message: "Aufruf: render-pdf <inputHtmlPath> <outputPdfPath> [--title <Titel>] [--skip-first-footer]"
+        ))
+        Foundation.exit(1)
+    }
+
+    let htmlPath = args[2]
+    let outputPath = args[3]
+    var footerTitle = "Sprechblatt"
+    var skipFirstFooter = false
+
+    var i = 4
+    while i < args.count {
+        if args[i] == "--title", i + 1 < args.count {
+            footerTitle = args[i + 1]
+            i += 2
+        } else if args[i] == "--skip-first-footer" {
+            skipFirstFooter = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+    let controller = PdfRenderController(
+        htmlPath: htmlPath,
+        outputPath: outputPath,
+        footerTitle: footerTitle,
+        skipFirstFooter: skipFirstFooter
+    )
+    PdfRenderController.active = controller
+    app.run()
+}
+
 @main
 struct SpeechHelperApp {
-    static func main() async {
+    @MainActor
+    static func main() {
         let args = CommandLine.arguments
         let mode = args.count > 1 ? args[1] : "listen"
 
@@ -319,14 +598,23 @@ struct SpeechHelperApp {
             return
         }
 
+        if mode == "render-pdf" {
+            runRenderPdf(args: args)
+            return
+        }
+
         let localeId = args.count > 2 ? args[2] : "de-DE"
 
         if #available(macOS 26.0, *) {
-            if mode == "check" {
-                await checkAvailability(preferredLocaleIdentifier: localeId)
-            } else {
-                await runLiveTranscription(preferredLocaleIdentifier: localeId)
+            Task.detached {
+                if mode == "check" {
+                    await checkAvailability(preferredLocaleIdentifier: localeId)
+                } else {
+                    await runLiveTranscription(preferredLocaleIdentifier: localeId)
+                }
+                Foundation.exit(0)
             }
+            dispatchMain()
         } else {
             emitter.emit(OutEvent(
                 type: "availability",

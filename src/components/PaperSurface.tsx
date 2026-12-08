@@ -1,7 +1,9 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -95,10 +97,26 @@ export const PaperSurface = forwardRef<PaperSurfaceHandle, PaperSurfaceProps>(
     // Optional insertion anchor in rendered "Lernblatt" mode (after a specific block)
     const [pinnedBlockId, setPinnedBlockId] = useState<string | null>(null);
 
+    const deskRef = useRef<HTMLDivElement | null>(null);
     const paperRef = useRef<HTMLDivElement | null>(null);
     const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
     const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
     const activeDictationAnchorRef = useRef<HTMLDivElement | null>(null);
+
+    const autoResizeTextarea = useCallback(
+      (ta: HTMLTextAreaElement | null, minHeightPx: number) => {
+        if (!ta) return;
+        const desk = deskRef.current;
+        const prevScrollTop = desk?.scrollTop ?? 0;
+        ta.style.height = "auto";
+        const nextHeight = Math.max(minHeightPx, ta.scrollHeight);
+        ta.style.height = `${nextHeight}px`;
+        if (desk) {
+          desk.scrollTop = prevScrollTop;
+        }
+      },
+      []
+    );
 
     const rawCaretRef = useRef<number | null>(null);
     const inlineCaretRef = useRef<number | null>(null);
@@ -126,14 +144,56 @@ export const PaperSurface = forwardRef<PaperSurfaceHandle, PaperSurfaceProps>(
       pinnedOffsetRef.current = null;
     }, [noteId]);
 
+    // Auto-grow "Rohtext" textarea so the sheet feels like an endless sheet of paper without inner scrollbars
+    useLayoutEffect(() => {
+      if (viewMode === "raw") {
+        autoResizeTextarea(rawTextareaRef.current, 520);
+      }
+    }, [content, viewMode, noteId, autoResizeTextarea]);
+
+    // Auto-grow inline block editor textarea as text wraps or grows during typing/dictation
+    useLayoutEffect(() => {
+      if (editingBlockId !== null) {
+        autoResizeTextarea(inlineTextareaRef.current, 110);
+      }
+    }, [editingDraft, editingBlockId, autoResizeTextarea]);
+
+    // Recompute textarea heights whenever the paper width changes (window resize / sidebar toggle)
     useEffect(() => {
-      if (isRecording && volatileSpeech) {
-        activeDictationAnchorRef.current?.scrollIntoView({
+      const paperEl = paperRef.current;
+      if (!paperEl || typeof ResizeObserver === "undefined") return;
+      let prevWidth = paperEl.clientWidth;
+      const observer = new ResizeObserver((entries) => {
+        const nextWidth = entries[0]?.contentRect.width ?? prevWidth;
+        if (Math.abs(nextWidth - prevWidth) < 1) return;
+        prevWidth = nextWidth;
+        if (viewModeRef.current === "raw") {
+          autoResizeTextarea(rawTextareaRef.current, 520);
+        }
+        if (editingBlockIdRef.current !== null) {
+          autoResizeTextarea(inlineTextareaRef.current, 110);
+        }
+      });
+      observer.observe(paperEl);
+      return () => observer.disconnect();
+    }, [autoResizeTextarea]);
+
+    // Keep the live dictation area gently visible above the bottom microphone dock as the endless sheet grows
+    useEffect(() => {
+      if (!isRecording) return;
+      const anchor = activeDictationAnchorRef.current;
+      const desk = deskRef.current;
+      if (!anchor || !desk) return;
+      const anchorRect = anchor.getBoundingClientRect();
+      const deskRect = desk.getBoundingClientRect();
+      const safeBottom = deskRect.bottom - 124; // Keep clear of floating .mic-dock
+      if (anchorRect.bottom > safeBottom) {
+        desk.scrollTo({
+          top: desk.scrollTop + (anchorRect.bottom - safeBottom) + 20,
           behavior: "smooth",
-          block: "nearest",
         });
       }
-    }, [isRecording, volatileSpeech]);
+    }, [isRecording, volatileSpeech, content, editingDraft]);
 
     useImperativeHandle(
       ref,
@@ -437,7 +497,7 @@ export const PaperSurface = forwardRef<PaperSurfaceHandle, PaperSurfaceProps>(
                   onSelect={(e) => {
                     inlineCaretRef.current = e.currentTarget.selectionEnd;
                   }}
-                  rows={Math.max(4, editingDraft.split("\n").length + 1)}
+                  rows={1}
                   autoFocus
                   onKeyDown={(e) => {
                     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -635,7 +695,11 @@ export const PaperSurface = forwardRef<PaperSurfaceHandle, PaperSurfaceProps>(
       (editingBlockId === null && pinnedBlockId === null);
 
     return (
-      <div className="desk-scroll-area" onClick={() => onSelectionChange(null)}>
+      <div
+        ref={deskRef}
+        className="desk-scroll-area"
+        onClick={() => onSelectionChange(null)}
+      >
         <article
           ref={paperRef}
           className="paper-sheet"
@@ -646,6 +710,7 @@ export const PaperSurface = forwardRef<PaperSurfaceHandle, PaperSurfaceProps>(
             <textarea
               ref={rawTextareaRef}
               className="raw-paper-textarea"
+              rows={1}
               value={content}
               onChange={(e) => {
                 rawCaretRef.current = e.target.selectionEnd;
